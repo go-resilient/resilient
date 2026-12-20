@@ -1,0 +1,32 @@
+[default]
+# The project is written in British English; "en" accepts both British and American spellings.
+locale = "en"
+extend-ignore-re = [
+    # Hex strings in test fixtures, such as W3C traceparent values.
+    "\\b[0-9a-f]{16,}\\b",
+]
+
+[default.extend-words]
+# OpenTracing header prefix (Ot-Tracer-*, Ot-Baggage-*).
+Ot = "Ot"
+OT = "OT"
+# Abbreviation of stale-if-error.
+sie = "sie"
+SIE = "SIE"
+# Truncated body in a test.
+fre = "fre"
+# Accepted spelling.
+unparseable = "unparseable"
+
+[default.extend-identifiers]
+# Test file name for the cache opt-in tests.
+cache_optin_test = "cache_optin_test"
+
+[files]
+ignore-hidden = false
+extend-exclude = [
+    ".git/",
+    ".idea/",
+    "docs/",
+    "go.sum",
+]
