@@ -268,6 +268,8 @@ type ssrfGuard struct {
 	allow, deny []netip.Prefix
 	// an invalid prefix was denied.
 	denyAll bool
+	// set by WithSSRFNoProxy.
+	noProxy bool
 
 	dialer net.Dialer
 	// the transport's; nil for none.

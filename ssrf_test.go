@@ -210,13 +210,13 @@ func TestSSRFGuardKeepsTLSAndHTTP2(t *testing.T) {
 
 	assert.Equal(t, 2, resp.ProtoMajor)
 
-	plain := newSSRFTransport(&http.Transport{}, nil).(*ssrfTransport)
+	plain := NewSSRFTransport(&http.Transport{}).(*ssrfTransport)
 	assert.True(t, plain.direct.ForceAttemptHTTP2, "our dialer must not turn off a plain Transport's HTTP/2")
 
-	again := newSSRFTransport(plainUsed(), nil).(*ssrfTransport)
+	again := NewSSRFTransport(plainUsed()).(*ssrfTransport)
 	assert.True(t, again.direct.ForceAttemptHTTP2, "nor a used one's")
 
-	custom := newSSRFTransport(&http.Transport{TLSClientConfig: &tls.Config{}}, nil).(*ssrfTransport)
+	custom := NewSSRFTransport(&http.Transport{TLSClientConfig: &tls.Config{}}).(*ssrfTransport)
 	assert.False(t, custom.direct.ForceAttemptHTTP2, "HTTP/2 stays off where net/http has it off")
 }
 

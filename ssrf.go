@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -23,16 +24,34 @@ import (
 // all covered, and a name can't be re-resolved to something else after the check. A refused request fails, without being
 // retried by DefaultRetryPolicy, with an error wrapping ErrSSRFBlocked.
 //
+// The check runs in the dialer's ControlContext, on the IP address and port of each socket just before it connects.
+// That is equivalent to checking the remote address of the established connection, so there is nothing left to check
+// after connecting. Connections to a proxy aren't checked at all, as the proxy is trusted (see below).
+//
+// A name that resolves to several addresses is dialed as [net.Dialer] dials it, each address checked before its
+// attempt; a refused address fails at once and the next is tried. When the name has both IPv4 and IPv6 addresses, the
+// family of the first address is tried first and the other is raced against it after FallbackDelay (300ms when 0;
+// negative turns racing off). Addresses of one family are tried in turn, each given the time left divided by the
+// addresses left, but at least 2s, so with the default 30s Timeout a first address that never answers holds up the
+// second of two for 15s. Set Timeout and FallbackDelay with WithSSRFDialer; there is no shorter per-address delay.
+//
+// What isn't public follows the IANA IPv4 and IPv6 Special-Purpose Address Registries (RFC 6890 and its updates, as of
+// 2026): every block they mark not globally reachable is refused, as are all IPv6 addresses outside 2000::/3 and all
+// multicast. A few blocks they mark globally reachable are refused too: 192.0.0.0/24 and 2001::/23 whole, 6to4, and
+// Azure's 168.63.129.16. IPv4 addresses embedded by NAT64 are judged as IPv4 only under the well-known prefix
+// 64:ff9b::/96; a NAT64 prefix a network chooses itself can't be recognised, so deny it with WithSSRFDeny.
+//
 // The Client's proxy, from WithProxy, the transport or the environment, is still used, and is trusted: it may have a
 // private address. The guard is weaker through a proxy, which makes the final connection out of its sight. It checks the
 // requested host before asking the proxy for it, by resolving it here, but the proxy resolves it again, so DNS rebinding
 // is possible, and a name that doesn't resolve here is let through, as only the proxy may be able to resolve it. To rule
-// those out, use WithProxy(nil) or a proxy that refuses internal addresses itself.
+// those out, use WithSSRFNoProxy or a proxy that refuses internal addresses itself.
 //
 // New installs the guard after all other options, on a copy of the configured HTTPClient's transport, whose Dial and
 // DialContext are replaced (see WithSSRFDialer). A transport it can't guard, which is anything but an *[http.Transport]
 // without DialTLS and DialTLSContext, is never used: every request fails with ErrSSRFBlocked. Replacing
-// Client.HTTPClient after New removes the guard, and Middleware that sends requests by other means isn't covered.
+// Client.HTTPClient after New removes the guard (guard the replacement with NewSSRFTransport, or use Client.Clone), and
+// Middleware that sends requests by other means isn't covered.
 func WithSSRFGuard(opts ...SSRFOption) Option {
 	return func(c *Client) { c.ssrf = &ssrfConfig{opts: opts} }
 }
@@ -62,6 +81,14 @@ func WithSSRFDeny(prefixes ...netip.Prefix) SSRFOption {
 	}
 }
 
+// WithSSRFNoProxy makes the guard ignore every proxy, whether set by WithProxy, the transport or the environment, and
+// connect to every server directly, checking each address it connects to. This is the strict setting for untrusted
+// URLs. Unlike WithProxy(nil), it travels with the guard: it overrides WithProxy and WithProxyURL, whatever their order,
+// and a proxy on a transport given to NewSSRFTransport. An invalid WithProxyURL still fails every request.
+func WithSSRFNoProxy() SSRFOption {
+	return func(g *ssrfGuard) { g.noProxy = true }
+}
+
 // WithSSRFDialer makes the guard connect with a copy of d, for its timeouts, Resolver and so on. Its Control or
 // ControlContext runs for the addresses the guard lets through. The default has net/http's usual 30s timeout and
 // keep-alive.
@@ -75,17 +102,41 @@ func WithSSRFDialer(d *net.Dialer) SSRFOption {
 
 func (c *Client) installSSRFGuard() {
 	hc := c.copyHTTPClient()
-	hc.Transport = newSSRFTransport(hc.Transport, c.ssrf.opts)
+	hc.Transport = NewSSRFTransport(hc.Transport, c.ssrf.opts...)
 	c.HTTPClient = hc
 }
 
-func newSSRFTransport(base http.RoundTripper, opts []SSRFOption) http.RoundTripper {
+// NewSSRFTransport returns a transport that sends requests through a copy of base, refusing to connect to addresses
+// that aren't on the public internet, as WithSSRFGuard does for a Client; see it for what is checked, how a proxy is
+// treated and what opts can change. Use it to guard a plain [http.Client], or a transport set up after New. base itself
+// is never modified, and later changes to it aren't seen: the guard sends through copies, with connection pools of
+// their own. nil means a clone of [http.DefaultTransport], or, if that has been replaced by something other than an
+// *[http.Transport], a transport with net/http's default settings, as New uses.
+//
+// The proxy base names, which for [http.DefaultTransport] is the one in the HTTP_PROXY, HTTPS_PROXY and NO_PROXY
+// environment variables, is trusted, as WithSSRFGuard describes. For untrusted URLs, pass WithSSRFNoProxy:
+//
+//	hc := &http.Client{Transport: NewSSRFTransport(nil, WithSSRFNoProxy())}
+//
+// base must be an *[http.Transport] without DialTLS or DialTLSContext. The guard replaces its Dial and DialContext, so
+// one that can't be guarded is never used: every request fails with an error wrapping ErrSSRFBlocked and
+// ErrRequestNotSent. So does every request on Plan 9, where net doesn't run the dialer's ControlContext, in which the
+// guard checks addresses.
+func NewSSRFTransport(base http.RoundTripper, opts ...SSRFOption) http.RoundTripper {
 	g := &ssrfGuard{dialer: net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}}
 
 	for _, opt := range opts {
 		if opt != nil {
 			opt(g)
 		}
+	}
+
+	if base == nil {
+		base = newHTTPClient().Transport
+	}
+
+	if !dialControlRuns {
+		return refuseAll(fmt.Errorf("%w: net doesn't run Dialer.ControlContext on %s", ErrSSRFBlocked, runtime.GOOS))
 	}
 
 	bt, ok := base.(*http.Transport)
@@ -107,7 +158,7 @@ func newSSRFTransport(base http.RoundTripper, opts []SSRFOption) http.RoundTripp
 	}
 
 	t := &ssrfTransport{guard: g, direct: clone(g.guardedDialer(), nil)}
-	if bt.Proxy != nil {
+	if bt.Proxy != nil && !g.noProxy {
 		g.proxy = bt.Proxy
 		// Its own transport, so that only connections to the proxy skip the guarded dialer.
 		t.proxied = clone(&g.dialer, chosenProxy)
@@ -116,11 +167,18 @@ func newSSRFTransport(base http.RoundTripper, opts []SSRFOption) http.RoundTripp
 	return t
 }
 
-func refuseAll(err error) http.RoundTripper {
-	return RoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		closeBody(req)
-		return nil, notSentUnlessRedirected(req, err)
-	})
+// dialControlRuns reports whether net calls Dialer.ControlContext, where the guard checks addresses: on Plan 9 it
+// doesn't, so the guard would let every address through.
+const dialControlRuns = runtime.GOOS != "plan9"
+
+func refuseAll(err error) http.RoundTripper { return &refusingTransport{err: err} }
+
+// refusingTransport fails every request with err. A pointer, so that transports can be compared (see sameTransport).
+type refusingTransport struct{ err error }
+
+func (t *refusingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	closeBody(req)
+	return nil, notSentUnlessRedirected(req, t.err)
 }
 
 // chosenProxy is a Transport.Proxy returning the proxy RoundTrip chose, so that the choice is made only once.

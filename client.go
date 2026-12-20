@@ -218,6 +218,9 @@ type Client struct {
 	// set by WithProxy and WithProxyURL; installed by New.
 	proxy *proxyConfig
 
+	// the HTTPClient's transport before New installed the above, and after; nil if it installed none. See Clone.
+	baseTransport, installedTransport http.RoundTripper
+
 	// fails every request.
 	configErr error
 
@@ -398,6 +401,25 @@ func New(opts ...Option) *Client {
 		opt(c)
 	}
 
+	c.install()
+
+	return c
+}
+
+// install installs the proxy, the SSRF guard and the ETag cache that options configured, in that order, each on a copy
+// of the HTTPClient's transport, recording the transport they started from and the one they ended with for Clone.
+func (c *Client) install() {
+	c.baseTransport, c.installedTransport = nil, nil
+	if c.proxy == nil && c.ssrf == nil && c.etag == nil {
+		return
+	}
+
+	if c.HTTPClient == nil {
+		c.HTTPClient = newHTTPClient()
+	}
+
+	base := c.HTTPClient.Transport
+
 	if c.proxy != nil {
 		c.installProxy()
 	}
@@ -410,7 +432,7 @@ func New(opts ...Option) *Client {
 		c.installETagCache()
 	}
 
-	return c
+	c.baseTransport, c.installedTransport = base, c.HTTPClient.Transport
 }
 
 func newHTTPClient() *http.Client {

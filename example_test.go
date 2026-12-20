@@ -600,3 +600,34 @@ func ExampleWithSSRFGuard() {
 	fmt.Println(errors.Is(err, resilient.ErrSSRFBlocked))
 	// Output: true
 }
+
+func ExampleClient_Clone() {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") }))
+	defer srv.Close()
+
+	internal := resilient.New(resilient.WithHeader("User-Agent", "example"))
+	// The same settings, but refusing internal addresses: for URLs that users supply.
+	untrusted := internal.Clone(resilient.WithSSRFGuard(resilient.WithSSRFNoProxy()))
+
+	_, err := untrusted.Get(srv.URL)
+	fmt.Println(errors.Is(err, resilient.ErrSSRFBlocked))
+
+	resp, err := internal.Get(srv.URL)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer resp.Body.Close()
+
+	fmt.Println(resp.Status)
+	// Output:
+	// true
+	// 200 OK
+}
+
+func ExampleNewSSRFTransport() {
+	hc := &http.Client{Transport: resilient.NewSSRFTransport(nil, resilient.WithSSRFNoProxy())}
+	_, err := hc.Get("http://169.254.169.254/latest/meta-data/")
+	fmt.Println(errors.Is(err, resilient.ErrSSRFBlocked))
+	// Output: true
+}
