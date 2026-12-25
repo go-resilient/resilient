@@ -36,6 +36,10 @@ type Request struct {
 	// bare marks a StandardClient redirect hop that has left the first request's domain: it gets no sensitive default
 	// headers and skips Middleware (see bareRedirect).
 	bare bool
+
+	// lastResponse marks a RoundTripper request whose retries, when they end on a response, return it (see
+	// Client.RoundTripperLastResponse).
+	lastResponse bool
 }
 
 // NewRequest is NewRequestWithContext using [context.Background].
@@ -159,7 +163,7 @@ func (r *Request) WriteTo(w io.Writer) (int64, error) {
 // SetResponseHandler makes Do pass fn the response that CheckRetry accepted, so that failing to process it, such as a
 // body cut off midway, can be retried like any failed attempt. When fn returns an error, CheckRetry is asked again with
 // that error (DefaultRetryPolicy retries it), and a request that isn't idempotent is still not repeated unless
-// Client.RetryNonIdempotent is set, as the server has already handled it.
+// Client.RetryNonIdempotent is set (Client.RetryRateLimited does not allow it), as the server has already handled it.
 //
 // fn sees every status that isn't retried, so it must check for errors such as a 404, and it may run more than once, so
 // it must discard what an earlier run left behind. Client.MaxResponseBodySize and Client.Timeout apply to its reads,
