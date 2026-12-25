@@ -19,7 +19,8 @@ SPDX-License-Identifier: Apache-2.0
 This library is an HTTP client for Go that retries failed requests. It has the method set of `*http.Client`, so code can
 accept either through the `HTTPClient` interface, and adds opt-in resilience (circuit breaker, retry budget, rate
 limiting from response headers, idempotency keys), a private HTTP cache with memory, disk and Redis backends, and
-security defaults (credentials withheld from cross-origin redirects, an optional SSRF guard). Tracing and metrics are
+security defaults (credentials withheld from cross-origin redirects, an optional SSRF guard that can be added to a
+client which already has one with `WithSSRFKeepGuard`, and inspected with `Client.SSRFProtection`). Tracing and metrics are
 provided by the separate `github.com/go-resilient/resilient/otel` module, so the core module has no runtime dependencies.
 Caching is opt-in: until you enable the cache with `WithETagCache` or `NewCacheTransport`, the client ignores every
 cache mechanism, including `X-Cache` headers set by servers or proxies, which `FromCache` and `IsStale` never trust.

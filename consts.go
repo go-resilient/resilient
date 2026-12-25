@@ -255,6 +255,10 @@ const codecHeader = 4 + 4 + 8 + 4
 
 var nat64 = netip.MustParsePrefix("64:ff9b::/96")
 
+// ssrfDialDelay is how long a guard that resolves names itself waits for an address to connect before it tries the next
+// as well (RFC 8305 §5).
+const ssrfDialDelay = 250 * time.Millisecond
+
 var publicIPv6 = netip.MustParsePrefix("2000::/3") // the only global unicast space allocated.
 
 var nonPublic = []netip.Prefix{
@@ -266,18 +270,22 @@ var nonPublic = []netip.Prefix{
 	netip.MustParsePrefix("169.254.0.0/16"),   // link-local, cloud metadata.
 	netip.MustParsePrefix("172.16.0.0/12"),
 	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),   // documentation.
-	netip.MustParsePrefix("192.88.99.0/24"), // 6to4 relays.
+	netip.MustParsePrefix("192.0.2.0/24"),    // documentation.
+	netip.MustParsePrefix("192.31.196.0/24"), // AS112 (RFC 7535), answers DNS only.
+	netip.MustParsePrefix("192.52.193.0/24"), // AMT relays (RFC 7450).
+	netip.MustParsePrefix("192.88.99.0/24"),  // 6to4 relays.
 	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking.
-	netip.MustParsePrefix("198.51.100.0/24"), // documentation.
-	netip.MustParsePrefix("203.0.113.0/24"),  // documentation.
-	netip.MustParsePrefix("224.0.0.0/4"),     // multicast.
-	netip.MustParsePrefix("240.0.0.0/4"),     // reserved, broadcast.
-	netip.MustParsePrefix("2001::/23"),       // protocol assignments, including Teredo.
-	netip.MustParsePrefix("2001:db8::/32"),   // documentation.
-	netip.MustParsePrefix("2002::/16"),       // 6to4, which embeds IPv4 addresses.
-	netip.MustParsePrefix("3fff::/20"),       // documentation.
+	netip.MustParsePrefix("192.175.48.0/24"),   // AS112 (RFC 7534), answers DNS only.
+	netip.MustParsePrefix("198.18.0.0/15"),     // benchmarking.
+	netip.MustParsePrefix("198.51.100.0/24"),   // documentation.
+	netip.MustParsePrefix("203.0.113.0/24"),    // documentation.
+	netip.MustParsePrefix("224.0.0.0/4"),       // multicast.
+	netip.MustParsePrefix("240.0.0.0/4"),       // reserved, broadcast.
+	netip.MustParsePrefix("2001::/23"),         // protocol assignments, including Teredo.
+	netip.MustParsePrefix("2001:db8::/32"),     // documentation.
+	netip.MustParsePrefix("2002::/16"),         // 6to4, which embeds IPv4 addresses.
+	netip.MustParsePrefix("2620:4f:8000::/48"), // AS112 (RFC 7534), answers DNS only.
+	netip.MustParsePrefix("3fff::/20"),         // documentation.
 }
 
 // Header names the client reads, writes or treats specially.

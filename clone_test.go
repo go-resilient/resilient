@@ -19,7 +19,7 @@ import (
 // Unexported Client fields, by what Clone does with them. A field missing from these lists fails
 // TestCloneCopiesEveryField.
 var (
-	cloneCarriedFields = []string{"etag", "ssrf", "proxy", "configErr", "baseTransport", "installedTransport"}
+	cloneCarriedFields = []string{"etag", "ssrf", "proxy", "tls", "configErr", "tlsErr", "baseTransport", "installedTransport"}
 	cloneResetFields   = []string{"chainMu", "chain", "offlineChain"}
 )
 

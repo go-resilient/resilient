@@ -80,7 +80,7 @@ var ErrRateLimited = errors.New("client: rate limited")
 var ErrRedirectBlocked = errors.New("client: redirect blocked")
 
 // ErrSSRFBlocked is wrapped by the error returned when the guard installed by WithSSRFGuard refuses to connect to an
-// address. It is not retried.
+// address. It is not retried, and Client.CheckRetry is not asked about it.
 var ErrSSRFBlocked = errors.New("client: blocked by SSRF guard")
 
 // errNoOfflineAnswer is the error of a refused request (see Client.sendOffline) that the cache can't answer from a

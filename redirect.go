@@ -1,6 +1,7 @@
 package resilient
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,6 +14,13 @@ import (
 // WithRedirectPolicy sets Client.RedirectPolicy.
 func WithRedirectPolicy(f func(req *http.Request, via []*http.Request) error) Option {
 	return func(c *Client) { c.RedirectPolicy = f }
+}
+
+// WithoutRedirects makes the Client return a redirect to the caller, with its body open, instead of following it. Use it
+// when only the URL that was asked for may be sent the request or trusted for the answer. It sets Client.RedirectPolicy;
+// see it for what this means for StandardClient.
+func WithoutRedirects() Option {
+	return WithRedirectPolicy(func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse })
 }
 
 // WithSensitiveHeaders adds to Client.SensitiveHeaders.
@@ -65,6 +73,10 @@ func (c *Client) followingClient(hc *http.Client) *http.Client {
 		}
 
 		if err := c.checkPolicy(req, via); err != nil {
+			if errors.Is(err, http.ErrUseLastResponse) {
+				return http.ErrUseLastResponse // net/http compares it with ==.
+			}
+
 			return err
 		}
 
