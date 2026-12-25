@@ -49,6 +49,17 @@ type config struct {
 	propagator     propagation.TextMapPropagator
 	// crossOrigin is set by WithCrossOriginPropagation.
 	crossOrigin bool
+	// redactor is set by WithURLRedactor.
+	redactor func(*url.URL) *url.URL
+}
+
+// WithURLRedactor has f decide what spans record of a URL: url.full is what f returns for the URL of the request, and
+// the URLs in an error's text are passed through f too. Use it when the URLs carry secrets Instrument doesn't know of,
+// such as in a query parameter of your own or in the path. f gets a copy, which it may change and return; what it returns
+// is still redacted as Instrument describes. When it returns nil, REDACTED is recorded in place of the URL. The
+// server.address and server.port attributes are recorded whatever f returns. f must be safe for concurrent use.
+func WithURLRedactor(f func(u *url.URL) *url.URL) Option {
+	return func(c *config) { c.redactor = f }
 }
 
 // WithCrossOriginPropagation has the trace context and baggage sent on redirect hops to other origins too. By default
@@ -209,8 +220,10 @@ type instrumentation struct {
 	propagator propagation.TextMapPropagator
 	// crossOrigin is config.crossOrigin.
 	crossOrigin bool
-	duration    metric.Float64Histogram
-	retries     metric.Int64Counter
+	// redactor is config.redactor.
+	redactor func(*url.URL) *url.URL
+	duration metric.Float64Histogram
+	retries  metric.Int64Counter
 }
 
 func newInstrumentation(opts []Option) *instrumentation {
@@ -252,6 +265,7 @@ func newInstrumentation(opts []Option) *instrumentation {
 		retries:    retries,
 
 		crossOrigin: cfg.crossOrigin,
+		redactor:    cfg.redactor,
 	}
 }
 
@@ -264,7 +278,7 @@ func (in *instrumentation) middleware(next http.RoundTripper) http.RoundTripper 
 
 		method, name := methodAttr(req.Method)
 
-		attrs := append(serverAttrs(req.URL), method, semconv.URLFull(redactURL(req.URL)))
+		attrs := append(serverAttrs(req.URL), method, semconv.URLFull(in.redactURL(req.URL)))
 		if n, ok := resilient.AttemptFromContext(req.Context()); ok && n > 0 {
 			attrs = append(attrs, semconv.HTTPRequestResendCount(n))
 		}
@@ -289,7 +303,7 @@ func (in *instrumentation) middleware(next http.RoundTripper) http.RoundTripper 
 
 			if err != nil {
 				// Not RecordError, which records err.Error() as it is: net/http's errors quote the URL that failed.
-				desc = redactErrorText(err.Error())
+				desc = in.redactErrorText(err.Error())
 				span.AddEvent(semconv.ExceptionEventName, trace.WithAttributes(
 					semconv.ExceptionType(errorTypeName(err)), semconv.ExceptionMessage(desc)))
 			}
@@ -450,6 +464,45 @@ func unwrapCause(err error) error {
 			return err
 		}
 	}
+}
+
+// redact returns a copy of u as the redactor of WithURLRedactor leaves it, or nil if it leaves nothing.
+func (in *instrumentation) redact(u *url.URL) *url.URL {
+	r := *u
+	if in.redactor == nil {
+		return &r
+	}
+
+	return in.redactor(&r)
+}
+
+// redactErrorText is the function redactErrorText, after the redactor of WithURLRedactor.
+func (in *instrumentation) redactErrorText(s string) string {
+	if in.redactor != nil {
+		s = errorURLRe.ReplaceAllStringFunc(s, func(raw string) string {
+			u, err := url.Parse(raw)
+			if err != nil {
+				return redacted
+			}
+
+			if u = in.redact(u); u == nil {
+				return redacted
+			}
+
+			return u.String()
+		})
+	}
+
+	return redactErrorText(s)
+}
+
+// redactURL is the function redactURL, after the redactor of WithURLRedactor.
+func (in *instrumentation) redactURL(u *url.URL) string {
+	if u = in.redact(u); u == nil {
+		return redacted
+	}
+
+	return redactURL(u)
 }
 
 // redactErrorText returns s, an error's text, with every URL in it stripped of its user info and query values (keys
