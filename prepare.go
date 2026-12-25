@@ -53,6 +53,10 @@ func (c *Client) prepare(req *Request) (*Request, error) {
 		return nil, c.configErr
 	}
 
+	if c.tlsErr != nil {
+		return nil, c.tlsErr
+	}
+
 	resolve := c.BaseURL != "" && req.URL.Scheme == "" && req.URL.Host == ""
 	if !resolve && len(c.Header) == 0 {
 		return req, nil

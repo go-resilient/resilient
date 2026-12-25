@@ -10,7 +10,9 @@ import (
 // nil Client uses New().
 //
 // Like any transport it does not follow redirects: a 3xx is returned to the enclosing [http.Client], whose CheckRedirect
-// and Jar apply to every hop, and each hop is retried on its own. Once a hop leaves the first request's domain and its
+// and Jar apply to every hop, and each hop is retried on its own. Client.RedirectPolicy is still asked about each hop
+// that client follows, and an error from it, [http.ErrUseLastResponse] included, fails the hop; to have the redirect
+// returned, set CheckRedirect on the enclosing client. Once a hop leaves the first request's domain and its
 // subdomains, gives up TLS or changes port, that hop and every later one get no sensitive headers (see
 // Client.SensitiveHeaders) and skip Client.Middleware, so BearerAuth tokens are not sent to the redirect target. Beneath RoundTrip each hop is a request of its own: the copy that Middleware, hooks and the
 // RateLimiter see has a nil Response, so the rate limiter credits the answer to the hop's host, the one it waited on.

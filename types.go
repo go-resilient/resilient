@@ -2,6 +2,7 @@ package resilient
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"log/slog"
 	"net"
@@ -262,7 +263,21 @@ type proxyConfig struct {
 // SSRFOption configures the guard installed by WithSSRFGuard.
 type SSRFOption func(*ssrfGuard)
 
-type ssrfConfig struct{ opts []SSRFOption }
+// SSRFResolver resolves host names for WithSSRFResolver. *[net.Resolver] implements it.
+type SSRFResolver interface {
+	// LookupNetIP returns host's addresses. network is "ip", "ip4" or "ip6".
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+type ssrfConfig struct {
+	opts []SSRFOption
+	// the guard this one is added to; nil for none (see WithSSRFKeepGuard).
+	prev *ssrfConfig
+}
+
+type dialFunc = func(ctx context.Context, network, address string) (net.Conn, error)
+
+type tlsConfig struct{ config *tls.Config }
 
 type ssrfGuard struct {
 	allow, deny []netip.Prefix
@@ -270,14 +285,29 @@ type ssrfGuard struct {
 	denyAll bool
 	// set by WithSSRFNoProxy.
 	noProxy bool
+	// set by WithSSRFTransportDial.
+	transportDial bool
+	// set by WithSSRFKeepGuard.
+	keep bool
 
 	dialer net.Dialer
+	// dialer was set by WithSSRFDialer.
+	dialerSet bool
+	// set by WithSSRFResolver.
+	resolver SSRFResolver
+
+	// the guard of the transport this one was put on, which must let every address through too; nil for none.
+	inner *ssrfGuard
+
 	// the transport's; nil for none.
 	proxy func(*http.Request) (*url.URL, error)
 }
 
 type ssrfTransport struct {
 	guard *ssrfGuard
+	// what NewSSRFTransport was given; never sent through.
+	base *http.Transport
+
 	// dials through the guard, never uses a proxy.
 	direct *http.Transport
 

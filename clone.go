@@ -7,7 +7,7 @@ import (
 )
 
 // Clone returns a copy of c with opts applied, as New applies them. It carries everything c was configured with,
-// including what New installed from WithProxy, WithProxyURL, WithSSRFGuard and WithETagCache, and a configuration error
+// including what New installed from WithTLSClientConfig, WithProxy, WithProxyURL, WithSSRFGuard and WithETagCache, and a configuration error
 // that makes every request fail, such as an invalid WithProxyURL. Use it in place of copying fields, which can't carry
 // that state: orig.Clone(WithSSRFGuard()) is orig with an SSRF guard.
 //
@@ -15,9 +15,9 @@ import (
 // either Client doesn't affect the other. Everything they and the other fields point to is shared: the HTTPClient's
 // transport and its connections, Jar, CircuitBreaker, RateLimiter, RetryBudget, the cache, Logger and the Middleware
 // functions, along with whatever state they keep. An option given to Clone replaces what c had: WithSSRFGuard replaces
-// c's guard options, WithMiddleware appends to c's Middleware.
+// c's guard options unless it has WithSSRFKeepGuard, WithMiddleware appends to c's Middleware.
 //
-// When opts don't change the HTTPClient, the proxy, the guard or the cache (nor, with the cache, the Logger, which it
+// When opts don't change the HTTPClient, the TLS config, the proxy, the guard or the cache (nor, with the cache, the Logger, which it
 // logs with), the copy sends through c's transport. Otherwise the transport is built again:
 //
 //   - If c's HTTPClient still has the transport New installed, the copy starts from the transport New started from,
@@ -42,26 +42,26 @@ func (c *Client) Clone(opts ...Option) *Client {
 	}
 
 	fromNew := c.installedTransport != nil && transport != nil && sameTransport(transport, c.installedTransport)
-	hc, proxy, ssrf, etag, logger := n.HTTPClient, n.proxy, n.ssrf, n.etag, n.Logger
+	hc, tlsc, proxy, ssrf, etag, logger := n.HTTPClient, n.tls, n.proxy, n.ssrf, n.etag, n.Logger
 
 	for _, opt := range opts {
 		opt(n)
 	}
 
 	httpChanged := n.HTTPClient != hc || (hc != nil && transportChanged(transport, hc.Transport))
-	configChanged := n.proxy != proxy || n.ssrf != ssrf || n.etag != etag || (n.etag != nil && n.Logger != logger)
+	configChanged := n.tls != tlsc || n.proxy != proxy || n.ssrf != ssrf || n.etag != etag || (n.etag != nil && n.Logger != logger)
 
 	switch {
 	case httpChanged:
-		n.configErr = nil
+		n.configErr, n.tlsErr = nil, nil
 	case !configChanged:
 		return n
 	case fromNew:
 		n.HTTPClient.Transport = c.baseTransport
-		n.configErr = nil
+		n.configErr, n.tlsErr = nil, nil
 	default:
 		// The replacement dropped what New installed: install only what opts set.
-		n.keepOnlyChanged(proxy, ssrf, etag)
+		n.keepOnlyChanged(tlsc, proxy, ssrf, etag)
 	}
 
 	n.install()
@@ -103,7 +103,9 @@ func (c *Client) copyFields() *Client {
 		etag:               c.etag,
 		ssrf:               c.ssrf,
 		proxy:              c.proxy,
+		tls:                c.tls,
 		configErr:          c.configErr,
+		tlsErr:             c.tlsErr,
 		baseTransport:      c.baseTransport,
 		installedTransport: c.installedTransport,
 		// chainMu, chain and offlineChain start empty: the chains are built from n's Middleware.
@@ -124,7 +126,13 @@ func (c *Client) copyFields() *Client {
 }
 
 // keepOnlyChanged drops the configurations opts left as Clone found them, for install to install only the others.
-func (c *Client) keepOnlyChanged(proxy *proxyConfig, ssrf *ssrfConfig, etag *etagConfig) {
+func (c *Client) keepOnlyChanged(tlsc *tlsConfig, proxy *proxyConfig, ssrf *ssrfConfig, etag *etagConfig) {
+	if c.tls == tlsc {
+		c.tls = nil
+	} else {
+		c.tlsErr = nil
+	}
+
 	if c.proxy == proxy {
 		c.proxy = nil
 	} else {
@@ -133,6 +141,9 @@ func (c *Client) keepOnlyChanged(proxy *proxyConfig, ssrf *ssrfConfig, etag *eta
 
 	if c.ssrf == ssrf {
 		c.ssrf = nil
+	} else if c.ssrf != nil {
+		// The guard it would be added to went with the transport that was replaced.
+		c.ssrf = &ssrfConfig{opts: c.ssrf.opts}
 	}
 
 	if c.etag == etag {

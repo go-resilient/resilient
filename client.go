@@ -190,7 +190,9 @@ type Client struct {
 
 	// RedirectPolicy, if set, is asked before every redirect is followed, with the request about to be sent and the
 	// requests before it, first request first. When it returns an error, the redirect isn't followed and the request
-	// fails, without retrying, with an error wrapping ErrRedirectBlocked and the policy's error. See
+	// fails, without retrying, with an error wrapping ErrRedirectBlocked and the policy's error, except that for
+	// [http.ErrUseLastResponse] the redirect itself is returned, as from CheckRedirect (through StandardClient, which
+	// follows redirects itself, it fails as for any other error; set CheckRedirect there). See WithoutRedirects and
 	// DenyPrivateRedirects. Redirects are followed even without a policy, so a client that fetches untrusted URLs needs
 	// WithSSRFGuard, which also covers first requests.
 	RedirectPolicy func(req *http.Request, via []*http.Request) error
@@ -218,11 +220,17 @@ type Client struct {
 	// set by WithProxy and WithProxyURL; installed by New.
 	proxy *proxyConfig
 
+	// set by WithTLSClientConfig; installed by New.
+	tls *tlsConfig
+
 	// the HTTPClient's transport before New installed the above, and after; nil if it installed none. See Clone.
 	baseTransport, installedTransport http.RoundTripper
 
 	// fails every request.
 	configErr error
+
+	// fails every request: the TLS config couldn't be installed.
+	tlsErr error
 
 	// serialises building the chains.
 	chainMu sync.Mutex
@@ -406,11 +414,11 @@ func New(opts ...Option) *Client {
 	return c
 }
 
-// install installs the proxy, the SSRF guard and the ETag cache that options configured, in that order, each on a copy
+// install installs the TLS config, the proxy, the SSRF guard and the ETag cache that options configured, in that order, each on a copy
 // of the HTTPClient's transport, recording the transport they started from and the one they ended with for Clone.
 func (c *Client) install() {
 	c.baseTransport, c.installedTransport = nil, nil
-	if c.proxy == nil && c.ssrf == nil && c.etag == nil {
+	if c.tls == nil && c.proxy == nil && c.ssrf == nil && c.etag == nil {
 		return
 	}
 
@@ -419,6 +427,10 @@ func (c *Client) install() {
 	}
 
 	base := c.HTTPClient.Transport
+
+	if c.tls != nil {
+		c.installTLS()
+	}
 
 	if c.proxy != nil {
 		c.installProxy()
@@ -622,7 +634,15 @@ func (c *Client) retry(req *Request, callerCtx context.Context, httpClient *http
 	// judge decides whether to retry after an attempt, and returns the error that stands for it. final marks an answer
 	// no retry would change: the cache's 504 for only-if-cached.
 	judge := func(resp *http.Response, err error, sent, final bool) (bool, error) {
-		shouldRetry, checkErr := checkRetry(ctx, resp, err)
+		var (
+			shouldRetry bool
+			checkErr    error
+		)
+
+		if !errors.Is(err, ErrSSRFBlocked) { // the same address would be refused again.
+			shouldRetry, checkErr = checkRetry(ctx, resp, err)
+		}
+
 		if shouldRetry && (final || !c.RetryNonIdempotent && !c.retrySafe(req.Request) && sent) {
 			shouldRetry = false
 		}
