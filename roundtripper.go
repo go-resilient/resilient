@@ -17,6 +17,9 @@ import (
 // Client.SensitiveHeaders) and skip Client.Middleware, so BearerAuth tokens are not sent to the redirect target. Beneath RoundTrip each hop is a request of its own: the copy that Middleware, hooks and the
 // RateLimiter see has a nil Response, so the rate limiter credits the answer to the hop's host, the one it waited on.
 //
+// When retries end on a response, such as a last 429 or 503, RoundTrip returns a *RetryError and not the response,
+// unlike an [http.Transport]; code that reads error bodies wants WithRoundTripperLastResponse (or an ErrorHandler).
+//
 // The Client's HTTPClient is captured, with redirect-following disabled on a copy, the first time RoundTrip or
 // CloseIdleConnections is called.
 type RoundTripper struct {
@@ -64,6 +67,8 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	r.bare = rt.Client.bareRedirect(req)
+	r.lastResponse = rt.Client.RoundTripperLastResponse
+
 	if req.Response != nil {
 		rt.Client.scrubHop(r.Header, req)
 	}
@@ -98,7 +103,8 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 // [http.Transport]. Its Timeout is c.Timeout, so that bounds the whole redirect chain, as it bounds a call through c,
 // rather than each hop, which the RoundTripper sends as a call of its own. With a Timeout, [http.Client] sends a copy
 // of each request, so a response's Request is that copy, as with [http.Transport]; set Timeout to 0 to have the
-// requests themselves, each hop then bounded by c.Timeout alone.
+// requests themselves, each hop then bounded by c.Timeout alone. When retries end on a response the returned client
+// fails with a *RetryError, unless c has WithRoundTripperLastResponse (see RoundTripper).
 func (c *Client) StandardClient() *http.Client {
 	return &http.Client{Transport: &RoundTripper{Client: c}, Timeout: c.Timeout}
 }

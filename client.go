@@ -11,7 +11,8 @@
 // Client.RetryAfterMax. Client.Timeout bounds the whole call and Client.AttemptTimeout each attempt;
 // Client.MaxResponseBodySize bounds the body. PrepareRetry, ErrorHandler, the log hooks and Request.SetResponseHandler,
 // which lets reading a body be retried, customise the loop. Requests that aren't idempotent are retried, once they may
-// have reached the server, only with an idempotency key (WithIdempotencyKeys) or WithRetryNonIdempotent. The HTTP/1
+// have reached the server, only with an idempotency key (WithIdempotencyKeys) or WithRetryNonIdempotent, or, after a
+// 429 alone, WithRetryRateLimited. The HTTP/1
 // connection a retried 5xx came on is, on a best effort basis, not reused, so a retry doesn't go back to the same
 // broken server behind a load balancer; that of the last 5xx may be, when its body is read whole for RetryError.Body
 // (see DoRequest).
@@ -106,6 +107,22 @@ type Client struct {
 	// Idempotency-Key or X-Idempotency-Key header. Such retries can repeat side effects. Without it, such a request is
 	// still retried after an attempt that never reached a server (see AttemptInfo.Sent), such as a refused dial.
 	RetryNonIdempotent bool
+
+	// RetryRateLimited allows retrying a request whose method is not idempotent and that carries no idempotency key
+	// when the server answered it with 429 Too Many Requests, a status that says the request was refused before it was
+	// processed. Nothing in HTTP guarantees that, so set it only for servers that rate limit before they act; a
+	// server that answers 429 after a side effect has that side effect repeated. Unlike RetryNonIdempotent it does not
+	// allow a retry after any other status, a failed connection or a ResponseHandlerFunc's error, where the request
+	// may have been processed. CheckRetry still decides whether a 429 is retried at all.
+	RetryRateLimited bool
+
+	// RoundTripperLastResponse makes RoundTripper, and so StandardClient, return the last attempt's response, body
+	// open, with a nil error whenever the retries end on a response: when they run out, when a Retry-After exceeds
+	// RetryAfterMax, when the next retry would start after the deadline, or when the RetryBudget refuses one. That is
+	// what an [http.Transport] would return, so code that reads error bodies from an *[http.Client], such as an API
+	// client that builds its own error from a 429 or a 5xx, still sees them. Do and DoRequest are not affected: they
+	// return a *RetryError. An ErrorHandler, when set, is called instead.
+	RoundTripperLastResponse bool
 
 	// RetryAfterMax is the longest Retry-After (on a 429 or 503) that Do will wait out. When a server asks for longer,
 	// Do stops retrying and returns a *RetryError wrapping ErrRetryAfterTooLong (or calls ErrorHandler). 0 means
@@ -274,6 +291,14 @@ func WithAttemptHook(f AttemptHook) Option { return func(c *Client) { c.AttemptH
 
 // WithRetryNonIdempotent sets Client.RetryNonIdempotent.
 func WithRetryNonIdempotent(b bool) Option { return func(c *Client) { c.RetryNonIdempotent = b } }
+
+// WithRetryRateLimited sets Client.RetryRateLimited.
+func WithRetryRateLimited(b bool) Option { return func(c *Client) { c.RetryRateLimited = b } }
+
+// WithRoundTripperLastResponse sets Client.RoundTripperLastResponse.
+func WithRoundTripperLastResponse(b bool) Option {
+	return func(c *Client) { c.RoundTripperLastResponse = b }
+}
 
 // WithRetryAfterMax sets Client.RetryAfterMax.
 func WithRetryAfterMax(d time.Duration) Option { return func(c *Client) { c.RetryAfterMax = d } }
@@ -471,7 +496,8 @@ func newDefaultTransport() *http.Transport {
 
 // DoRequest sends req, retrying according to CheckRetry and Backoff. On success the caller must close the response
 // body. Apart from what an ErrorHandler returns, a non-nil error is never accompanied by a response. When retries are
-// exhausted it returns a nil response and a *RetryError, unless ErrorHandler is set. Cancellation after the first
+// exhausted it returns a nil response and a *RetryError, unless ErrorHandler is set (a RoundTripper can return the
+// last response instead: see Client.RoundTripperLastResponse). Cancellation after the first
 // attempt also yields a *RetryError; cancellation during the first, or an AttemptTimeout that ends it without a retry,
 // yields an error naming the request (the transport's *[url.Error], as [http.Client] returns, or one like it, with the
 // URL's password shown as "***"). Either wraps the context's error, or ErrAttemptTimeout. Callers must close every
@@ -643,7 +669,11 @@ func (c *Client) retry(req *Request, callerCtx context.Context, httpClient *http
 			shouldRetry, checkErr = checkRetry(ctx, resp, err)
 		}
 
-		if shouldRetry && (final || !c.RetryNonIdempotent && !c.retrySafe(req.Request) && sent) {
+		// A 429 says the server refused the request unprocessed, which RetryRateLimited takes at its word. A handler's
+		// error (err) on an accepted 429 does not count: the handler has consumed the response.
+		refused := c.RetryRateLimited && err == nil && resp != nil && resp.StatusCode == http.StatusTooManyRequests
+
+		if shouldRetry && (final || !c.RetryNonIdempotent && !refused && !c.retrySafe(req.Request) && sent) {
 			shouldRetry = false
 		}
 
@@ -1057,6 +1087,12 @@ func (c *Client) retry(req *Request, callerCtx context.Context, httpClient *http
 	if c.ErrorHandler != nil {
 		resp, err = c.ErrorHandler(resp, err, attempt+1)
 		return resp, live, err
+	}
+
+	if req.lastResponse && resp != nil {
+		// err, if any, says why the retries stopped or names the status; the response says more (see
+		// Client.RoundTripperLastResponse).
+		return resp, live, nil
 	}
 
 	rerr := &RetryError{Method: req.Method, URL: redacted, Attempts: attempt + 1, Err: err}
